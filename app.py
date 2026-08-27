@@ -60,7 +60,7 @@ from sklearn.metrics import (
 )
 from sklearn.calibration import calibration_curve
 from sklearn.pipeline import Pipeline
-from sklearn.preprocessing import OneHotEncoder
+from sklearn.preprocessing import OneHotEncoder, StandardScaler
 from sklearn.ensemble import RandomForestClassifier
 
 # Optional model
@@ -502,7 +502,10 @@ def make_preprocessor(categorical: list[str], numeric: list[str]) -> ColumnTrans
         transformers.append(
             (
                 "numeric",
-                SimpleImputer(strategy="median"),
+                Pipeline([
+                    ("impute", SimpleImputer(strategy="median")),
+                    ("scale", StandardScaler()),
+                ]),
                 numeric,
             )
         )
@@ -522,7 +525,8 @@ def model_configurations(categorical: list[str], numeric: list[str]) -> dict:
         (
             "model",
             LogisticRegression(
-                max_iter=1500,
+                max_iter=3000,
+                solver="lbfgs",
                 class_weight="balanced",
                 random_state=42,
             ),
