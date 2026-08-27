@@ -97,7 +97,7 @@ st.markdown(
     [data-testid="stSidebar"] * { color: #e4edf6; }
     h1 { color: #f4f7fa !important; letter-spacing: .02em; }
     h2, h3 { color: #d8e8f5 !important; }
-    [data-testid="stMetric"] {
+    [data-testid="stMetric"] {StandardScaler
         background: linear-gradient(135deg, #132b3e, #172234);
         border: 1px solid #2e566e;
         border-radius: 12px;
@@ -824,7 +824,7 @@ def top_table(data: pd.DataFrame, group: str, title: str, count: int = 10) -> No
         title=title,
     )
     fig.update_layout(height=390, margin=dict(l=10, r=10, t=45, b=10))
-    st.plotly_chart(fig, use_container_width=True)
+    st.plotly_chart(fig, width="stretch")
 
 
 # ============================================================
@@ -1223,7 +1223,7 @@ with tab_overview:
             template="plotly_dark",
         )
         fig.update_layout(height=430, xaxis_title="Year", yaxis_title="Count")
-        st.plotly_chart(fig, use_container_width=True)
+        st.plotly_chart(fig, width="stretch")
 
         left, right = st.columns(2)
         with left:
@@ -1285,7 +1285,7 @@ with tab_geography:
                 height=620,
                 margin=dict(l=0, r=0, t=45, b=0),
             )
-            st.plotly_chart(fig, use_container_width=True)
+            st.plotly_chart(fig, width="stretch")
 
 
 # ============================================================
@@ -1362,7 +1362,7 @@ with tab_model:
             display_comp[col] = display_comp[col].map(lambda x: f"{x:.3f}")
 
         st.markdown("### Model leaderboard")
-        st.dataframe(display_comp, use_container_width=True, hide_index=True)
+        st.dataframe(display_comp, width="stretch", hide_index=True)
 
         best = results["best_model"]
         best_row = comp[comp["Model"] == best].iloc[0]
@@ -1413,7 +1413,7 @@ with tab_model:
             yaxis_title="True Positive Rate",
             title="Receiver operating characteristic",
         )
-        st.plotly_chart(roc_fig, use_container_width=True)
+        st.plotly_chart(roc_fig, width="stretch")
 
         # PR curves
         st.markdown("### Precision-recall curves — final test period")
@@ -1442,7 +1442,7 @@ with tab_model:
             yaxis_title="Precision",
             title="Precision-recall trade-off",
         )
-        st.plotly_chart(pr_fig, use_container_width=True)
+        st.plotly_chart(pr_fig, width="stretch")
 
         # Threshold view for best model
         best_out = results["outputs"][best]
@@ -1459,7 +1459,7 @@ with tab_model:
             index=["Actual: not high impact", "Actual: high impact"],
             columns=["Predicted: not high impact", "Predicted: high impact"],
         )
-        st.dataframe(cm, use_container_width=True)
+        st.dataframe(cm, width="stretch")
 
         # Download comparison
         st.download_button(
@@ -1514,7 +1514,7 @@ with tab_assessment:
                 index=["Actual: not high impact", "Actual: high impact"],
                 columns=["Predicted: not high impact", "Predicted: high impact"],
             )
-            st.dataframe(cm, use_container_width=True)
+            st.dataframe(cm, width="stretch")
 
         with right:
             st.markdown("### Classification metrics")
@@ -1525,7 +1525,7 @@ with tab_assessment:
                 zero_division=0,
             )
             report_df = pd.DataFrame(report).transpose().round(3)
-            st.dataframe(report_df, use_container_width=True)
+            st.dataframe(report_df, width="stretch")
 
         # ROC and PR for selected model only
         left, right = st.columns(2)
@@ -1547,7 +1547,7 @@ with tab_assessment:
                 yaxis_title="True Positive Rate",
                 margin=dict(l=10, r=10, t=50, b=10),
             )
-            st.plotly_chart(roc_fig, use_container_width=True)
+            st.plotly_chart(roc_fig, width="stretch")
 
         with right:
             curve = out["test_pr_curve"]
@@ -1566,7 +1566,7 @@ with tab_assessment:
                 height=390,
                 margin=dict(l=10, r=10, t=50, b=10),
             )
-            st.plotly_chart(pr_fig, use_container_width=True)
+            st.plotly_chart(pr_fig, width="stretch")
 
         # Probability calibration
         st.markdown("### Probability calibration")
@@ -1601,7 +1601,7 @@ with tab_assessment:
                 title="Reliability / calibration curve",
                 margin=dict(l=10, r=10, t=50, b=10),
             )
-            st.plotly_chart(cal_fig, use_container_width=True)
+            st.plotly_chart(cal_fig, width="stretch")
 
             if np.isfinite(brier):
                 st.caption(
@@ -1762,7 +1762,7 @@ with tab_explain:
                 zeroline=False,
             )
             fig.update_layout(height=max(420, 55 * top_n))
-            st.plotly_chart(fig, use_container_width=True)
+            st.plotly_chart(fig, width="stretch")
 
             importance_display = importance.head(max_features).copy()
 
@@ -1780,7 +1780,7 @@ with tab_explain:
 
             st.dataframe(
                 importance_display,
-                use_container_width=True,
+                width="stretch",
                 hide_index=True,
             )
 
@@ -1846,7 +1846,7 @@ with tab_explain:
 
             st.dataframe(
                 local_display,
-                use_container_width=True,
+                width="stretch",
                 hide_index=True,
             )
 
@@ -1926,7 +1926,7 @@ with tab_quality:
         )
         fig.update_traces(texttemplate="%{text:.1%}", textposition="outside")
         fig.update_layout(xaxis_tickformat=".0%", xaxis_range=[0, 1.08], height=420)
-        st.plotly_chart(fig, use_container_width=True)
+        st.plotly_chart(fig, width="stretch")
 
         # FIXED: no string passed to Series.map.
         quality_display = quality.copy()
@@ -1935,7 +1935,7 @@ with tab_quality:
         )
         st.dataframe(
             quality_display,
-            use_container_width=True,
+            width="stretch",
             hide_index=True,
         )
 
@@ -2017,7 +2017,7 @@ with tab_records:
         )
         st.dataframe(
             display_data,
-            use_container_width=True,
+            width="stretch",
             height=540,
         )
         st.download_button(
