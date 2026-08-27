@@ -97,7 +97,7 @@ st.markdown(
     [data-testid="stSidebar"] * { color: #e4edf6; }
     h1 { color: #f4f7fa !important; letter-spacing: .02em; }
     h2, h3 { color: #d8e8f5 !important; }
-    [data-testid="stMetric"] {StandardScaler
+    [data-testid="stMetric"] {
         background: linear-gradient(135deg, #132b3e, #172234);
         border: 1px solid #2e566e;
         border-radius: 12px;
@@ -539,7 +539,7 @@ def model_configurations(categorical: list[str], numeric: list[str]) -> dict:
         (
             "model",
             RandomForestClassifier(
-                n_estimators=300,
+                n_estimators=150,
                 min_samples_leaf=4,
                 class_weight="balanced",
                 random_state=42,
@@ -550,7 +550,7 @@ def model_configurations(categorical: list[str], numeric: list[str]) -> dict:
 
     if CATBOOST_AVAILABLE:
         configs["CatBoost"] = CatBoostClassifier(
-            iterations=500,
+            iterations=300,
             depth=7,
             learning_rate=0.05,
             l2_leaf_reg=5,
@@ -674,26 +674,9 @@ def run_model_comparison(data: pd.DataFrame):
         outputs[model_name]["test_fpr"] = fpr
         outputs[model_name]["test_tpr"] = tpr
 
-        # Global explainability using raw feature permutation on validation data.
-        try:
-            perm = permutation_importance(
-                model,
-                X_val,
-                y_val,
-                n_repeats=8,
-                random_state=42,
-                scoring="average_precision",
-                n_jobs=-1,
-            )
-            perm_df = pd.DataFrame({
-                "Feature": features,
-                "Importance": perm.importances_mean,
-                "Std": perm.importances_std,
-            }).sort_values("Importance", ascending=False)
-        except Exception:
-            perm_df = pd.DataFrame(columns=["Feature", "Importance", "Std"])
-
-        outputs[model_name]["permutation_importance"] = perm_df
+        # Global permutation importance is computed lazily in the Explainability tab.
+        # This keeps Model Comparison lightweight enough for Streamlit Community Cloud.
+        outputs[model_name]["permutation_importance"] = None
 
     rows = []
     for model_name in outputs:
@@ -891,7 +874,8 @@ def build_final_report(
         comparison_html = df_to_html(comp, max_rows=10)
         best_model_html = f"<strong>{escape(best_model)}</strong> (selected by validation PR-AUC)."
 
-        imp = model_results["outputs"][best_model]["permutation_importance"].copy()
+        imp_obj = model_results["outputs"][best_model].get("permutation_importance")
+        imp = imp_obj.copy() if isinstance(imp_obj, pd.DataFrame) else pd.DataFrame()
         if not imp.empty:
             imp["Importance"] = imp["Importance"].map(lambda x: f"{x:.4f}")
             feature_html = df_to_html(imp, max_rows=15)
@@ -1665,6 +1649,42 @@ with tab_explain:
         )
 
         out = results["outputs"][selected_model]
+
+        # Compute permutation importance only when the user opens Explainability.
+        # Use a deterministic validation sample to keep the interactive dashboard responsive.
+        if out.get("permutation_importance") is None:
+            X_val_for_perm = results["X_validation"]
+            y_val_for_perm = results["y_validation"]
+            sample_size = min(4000, len(X_val_for_perm))
+            if len(X_val_for_perm) > sample_size:
+                sample_idx = X_val_for_perm.sample(
+                    n=sample_size, random_state=42
+                ).index
+                X_val_for_perm = X_val_for_perm.loc[sample_idx]
+                y_val_for_perm = y_val_for_perm[X_val_for_perm.index]
+
+            with st.spinner("Calculating validation permutation importance..."):
+                try:
+                    perm = permutation_importance(
+                        out["model"],
+                        X_val_for_perm,
+                        y_val_for_perm,
+                        n_repeats=5,
+                        random_state=42,
+                        scoring="average_precision",
+                        n_jobs=-1,
+                    )
+                    out["permutation_importance"] = pd.DataFrame({
+                        "Feature": results["features"],
+                        "Importance": perm.importances_mean,
+                        "Std": perm.importances_std,
+                    }).sort_values("Importance", ascending=False)
+                except Exception as exc:
+                    out["permutation_importance"] = pd.DataFrame(
+                        columns=["Feature", "Importance", "Std"]
+                    )
+                    st.warning(f"Permutation importance could not be calculated: {exc}")
+
         importance = out["permutation_importance"].copy()
 
         st.caption(
