@@ -56,9 +56,11 @@ from sklearn.metrics import (
     roc_auc_score,
     roc_curve,
     precision_recall_curve,
+    brier_score_loss,
 )
+from sklearn.calibration import calibration_curve
 from sklearn.pipeline import Pipeline
-from sklearn.preprocessing import OneHotEncoder
+from sklearn.preprocessing import OneHotEncoder, StandardScaler
 from sklearn.ensemble import RandomForestClassifier
 
 # Optional model
@@ -116,6 +118,71 @@ st.markdown(
     .project-card h4 { color: #f4f7fa; margin: 0 0 8px 0; }
     .project-card p { color: #afc1cf; margin: 0; line-height: 1.45; }
     .small-note { color: #9fb6c8; font-size: 0.9rem; }
+
+    .hero-clean { padding-bottom: 18px; }
+
+.hero {
+        background: linear-gradient(135deg, rgba(20,45,65,.95), rgba(11,22,34,.98));
+        border: 1px solid #2e566e;
+        border-radius: 18px;
+        padding: 24px 26px;
+        margin: 4px 0 20px 0;
+        box-shadow: 0 12px 32px rgba(0,0,0,.18);
+    }
+    .hero-kicker {
+        color: #f2c14e;
+        font-size: .78rem;
+        font-weight: 700;
+        letter-spacing: .14em;
+        text-transform: uppercase;
+        margin-bottom: 8px;
+    }
+    .hero-title {
+        color: #f4f7fa;
+        font-size: 2.15rem;
+        font-weight: 750;
+        line-height: 1.1;
+        margin-bottom: 8px;
+    }
+    .hero-subtitle {
+        color: #afc1cf;
+        font-size: 1rem;
+        line-height: 1.5;
+        max-width: 900px;
+    }
+    .status-pill {
+        display: inline-block;
+        padding: 5px 10px;
+        border-radius: 999px;
+        border: 1px solid #2e566e;
+        background: rgba(17,35,50,.78);
+        color: #cfe0ec;
+        font-size: .78rem;
+        margin-right: 8px;
+        margin-top: 12px;
+    }
+    .insight-card {
+        background: rgba(17,32,45,.88);
+        border: 1px solid #2e566e;
+        border-left: 4px solid #f2c14e;
+        border-radius: 10px;
+        padding: 14px 16px;
+        margin: 8px 0;
+    }
+    .section-label {
+        color: #8fa9bb;
+        font-size: .76rem;
+        text-transform: uppercase;
+        letter-spacing: .12em;
+        font-weight: 700;
+        margin: 4px 0 8px 0;
+    }
+    div[data-testid="stMetric"] {
+        min-height: 105px;
+    }
+    div[data-testid="stMetricValue"] {
+        font-variant-numeric: tabular-nums;
+    }
     #MainMenu, footer { visibility: hidden; }
     </style>
     """,
@@ -134,14 +201,34 @@ REQUIRED_COLUMNS = [
     "nwound", "property", "ishostkid", "nhostkid", "summary",
 ]
 
+# Expanded leakage-safe / retrospective model feature set.
+# Outcome variables (nkill, nwound, casualties) are intentionally excluded
+# because they are used to construct the high_impact label.
 MODEL_FEATURES = [
-    "iyear", "imonth", "region_txt", "country_txt",
-    "attacktype1_txt", "targtype1_txt", "weaptype1_txt",
+    "iyear",
+    "imonth",
+    "iday",
+    "region_txt",
+    "country_txt",
+    "provstate",
+    "city",
+    "attacktype1_txt",
+    "targtype1_txt",
+    "weaptype1_txt",
+    "success",
+    "suicide",
+    "property",
+    "ishostkid",
 ]
 
 CATEGORICAL_MODEL_FEATURES = [
-    "region_txt", "country_txt", "attacktype1_txt",
-    "targtype1_txt", "weaptype1_txt",
+    "region_txt",
+    "country_txt",
+    "provstate",
+    "city",
+    "attacktype1_txt",
+    "targtype1_txt",
+    "weaptype1_txt",
 ]
 
 MODEL_ORDER = [
@@ -265,6 +352,64 @@ def pct(x: float) -> str:
     return f"{x:.1%}"
 
 
+def importance_interpretation(value: float) -> str:
+    """Convert permutation importance into an easy-to-read interpretation."""
+    if value < 0:
+        return "Negative / unstable"
+    if value < 0.01:
+        return "Low / negligible"
+    if value < 0.05:
+        return "Moderate"
+    return "Strong"
+
+
+
+def calibration_interpretation(brier: float) -> str:
+    """Provide a cautious, descriptive interpretation of the Brier score."""
+    if brier < 0.10:
+        return "Lower probability error on this test set."
+    if brier < 0.20:
+        return "Moderate probability error on this test set."
+    return "Higher probability error; predicted probabilities may benefit from calibration."
+
+
+def generate_key_findings(data: pd.DataFrame, filtered: pd.DataFrame, model_results: Optional[dict]) -> list[str]:
+    """Generate compact, descriptive findings from the current filtered dataset."""
+    findings: list[str] = []
+    if filtered.empty:
+        return ["No records match the current filters."]
+
+    if "country_txt" in filtered.columns and filtered["country_txt"].notna().any():
+        country = filtered["country_txt"].mode().iat[0]
+        findings.append(f"Highest incident volume in the current view: {country}.")
+
+    if "attacktype1_txt" in filtered.columns and filtered["attacktype1_txt"].notna().any():
+        attack = filtered["attacktype1_txt"].mode().iat[0]
+        findings.append(f"Most common recorded attack type: {attack}.")
+
+    if "iyear" in filtered.columns and filtered["iyear"].notna().any():
+        peak = int(filtered.groupby("iyear").size().idxmax())
+        findings.append(f"Peak incident volume in the selected period: {peak}.")
+
+    if "high_impact" in filtered.columns:
+        findings.append(f"Historical high-impact share in the filtered view: {filtered['high_impact'].mean():.1%}.")
+
+    if model_results is not None:
+        best = model_results["best_model"]
+        row = model_results["comparison"]
+        row = row[row["Model"] == best].iloc[0]
+        findings.append(f"Best model by validation PR-AUC: {best} (test PR-AUC {row['Test PR-AUC']:.3f}).")
+
+    return findings[:5]
+
+
+def data_quality_score(quality: pd.DataFrame) -> float:
+    """Mean field completeness, expressed as a 0-1 score."""
+    if quality is None or quality.empty:
+        return 0.0
+    return float(quality["Completeness"].mean())
+
+
 def threshold_metrics(
     y_true: np.ndarray,
     probability: np.ndarray,
@@ -357,7 +502,10 @@ def make_preprocessor(categorical: list[str], numeric: list[str]) -> ColumnTrans
         transformers.append(
             (
                 "numeric",
-                SimpleImputer(strategy="median"),
+                Pipeline([
+                    ("impute", SimpleImputer(strategy="median")),
+                    ("scale", StandardScaler()),
+                ]),
                 numeric,
             )
         )
@@ -377,7 +525,8 @@ def model_configurations(categorical: list[str], numeric: list[str]) -> dict:
         (
             "model",
             LogisticRegression(
-                max_iter=1500,
+                max_iter=3000,
+                solver="lbfgs",
                 class_weight="balanced",
                 random_state=42,
             ),
@@ -390,7 +539,7 @@ def model_configurations(categorical: list[str], numeric: list[str]) -> dict:
         (
             "model",
             RandomForestClassifier(
-                n_estimators=300,
+                n_estimators=150,
                 min_samples_leaf=4,
                 class_weight="balanced",
                 random_state=42,
@@ -401,7 +550,7 @@ def model_configurations(categorical: list[str], numeric: list[str]) -> dict:
 
     if CATBOOST_AVAILABLE:
         configs["CatBoost"] = CatBoostClassifier(
-            iterations=500,
+            iterations=300,
             depth=7,
             learning_rate=0.05,
             l2_leaf_reg=5,
@@ -487,6 +636,17 @@ def run_model_comparison(data: pd.DataFrame):
         val_prob = model.predict_proba(X_val)[:, 1]
         test_prob = model.predict_proba(X_test)[:, 1]
 
+        # Test probability calibration diagnostics. The test set is used only
+        # to assess calibration; no calibration parameters are fitted here.
+        try:
+            frac_pos, mean_pred = calibration_curve(
+                y_test, test_prob, n_bins=8, strategy="quantile"
+            )
+            brier = brier_score_loss(y_test, test_prob)
+        except Exception:
+            frac_pos, mean_pred = np.array([]), np.array([])
+            brier = float("nan")
+
         threshold = best_f1_threshold(y_val, val_prob)
         val_metrics = threshold_metrics(y_val, val_prob, threshold)
         test_metrics = threshold_metrics(y_test, test_prob, threshold)
@@ -495,6 +655,9 @@ def run_model_comparison(data: pd.DataFrame):
             "model": model,
             "validation_probability": val_prob,
             "test_probability": test_prob,
+            "calibration_fraction_positive": frac_pos,
+            "calibration_mean_predicted": mean_pred,
+            "brier_score": brier,
             "validation_threshold": threshold,
             "validation_metrics": val_metrics,
             "test_metrics": test_metrics,
@@ -511,26 +674,9 @@ def run_model_comparison(data: pd.DataFrame):
         outputs[model_name]["test_fpr"] = fpr
         outputs[model_name]["test_tpr"] = tpr
 
-        # Global explainability using raw feature permutation on validation data.
-        try:
-            perm = permutation_importance(
-                model,
-                X_val,
-                y_val,
-                n_repeats=8,
-                random_state=42,
-                scoring="average_precision",
-                n_jobs=-1,
-            )
-            perm_df = pd.DataFrame({
-                "Feature": features,
-                "Importance": perm.importances_mean,
-                "Std": perm.importances_std,
-            }).sort_values("Importance", ascending=False)
-        except Exception:
-            perm_df = pd.DataFrame(columns=["Feature", "Importance", "Std"])
-
-        outputs[model_name]["permutation_importance"] = perm_df
+        # Global permutation importance is computed lazily in the Explainability tab.
+        # This keeps Model Comparison lightweight enough for Streamlit Community Cloud.
+        outputs[model_name]["permutation_importance"] = None
 
     rows = []
     for model_name in outputs:
@@ -661,7 +807,7 @@ def top_table(data: pd.DataFrame, group: str, title: str, count: int = 10) -> No
         title=title,
     )
     fig.update_layout(height=390, margin=dict(l=10, r=10, t=45, b=10))
-    st.plotly_chart(fig, use_container_width=True)
+    st.plotly_chart(fig, width="stretch")
 
 
 # ============================================================
@@ -696,7 +842,7 @@ def build_final_report(
         "Attack type": "attacktype1_txt",
         "Target sector": "targtype1_txt",
         "Weapon type": "weaptype1_txt",
-        "Attributed group": "gname",
+        "Attributed group (coded field)": "gname",
         "Summary": "summary",
     }
     quality_rows = []
@@ -728,7 +874,8 @@ def build_final_report(
         comparison_html = df_to_html(comp, max_rows=10)
         best_model_html = f"<strong>{escape(best_model)}</strong> (selected by validation PR-AUC)."
 
-        imp = model_results["outputs"][best_model]["permutation_importance"].copy()
+        imp_obj = model_results["outputs"][best_model].get("permutation_importance")
+        imp = imp_obj.copy() if isinstance(imp_obj, pd.DataFrame) else pd.DataFrame()
         if not imp.empty:
             imp["Importance"] = imp["Importance"].map(lambda x: f"{x:.4f}")
             feature_html = df_to_html(imp, max_rows=15)
@@ -808,32 +955,82 @@ h2 {{ color: #0f4c6e; border-bottom: 1px solid #d5dde4; padding-bottom: 5px; }}
 # MAIN APP
 # ============================================================
 
-st.title("🛡️ Global Threat Analysis Dashboard")
-st.caption(
-    "Historical GTD incident intelligence | Model comparison | Explainability | "
-    "Analytical decision support — not a live threat-warning or attribution system."
+# -----------------------------
+# Presentation mode control
+# -----------------------------
+
+demo_mode = st.sidebar.toggle(
+    "🎓 Project presentation mode",
+    value=False,
+    help="Use a cleaner presentation-oriented view during demonstrations.",
+    key="project_presentation_mode",
 )
 
+# -----------------------------
+# Header
+# -----------------------------
+
+if demo_mode:
+    st.markdown(
+        """
+        <div class='hero hero-clean'>
+            <div class='hero-kicker'>Historical Intelligence Analytics Platform</div>
+            <div class='hero-title'>🛡️ Threat Intelligence Analytics</div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+else:
+    st.markdown(
+        """
+        <div class='hero'>
+            <div class='hero-kicker'>Historical Intelligence Analytics Platform</div>
+            <div class='hero-title'>🛡️ Threat Intelligence Analytics</div>
+            <div class='hero-subtitle'>
+                Historical incident analysis, machine-learning severity assessment,
+                model comparison and explainability in a presentation-ready analytical workspace.
+            </div>
+            <div>
+                <span class='status-pill'>Historical dataset</span>
+                <span class='status-pill'>Chronological evaluation</span>
+                <span class='status-pill'>72 / 8 / 20 split</span>
+                <span class='status-pill'>Validation-selected threshold</span>
+            </div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+st.sidebar.markdown("### ANALYSIS CONTROLS")
+st.sidebar.caption("Configure the historical analytical workspace.")
+
 upload = st.sidebar.file_uploader(
-    "Upload GTD CSV",
+    "📁 Upload GTD CSV",
     type=["csv"],
     help="Upload globalterrorismdb_0718dist.csv or a compatible GTD export.",
 )
 
 if upload is None:
     st.info("Upload the CSV in the sidebar to begin.")
-    st.markdown(
-        """
-        <div class='project-card'>
-        <h4>Project workflow</h4>
-        <p>Upload → clean → explore → chronological 72/8/20 split → compare models →
-        select validation threshold → evaluate final test → explain features → export report.</p>
-        </div>
-        """,
-        unsafe_allow_html=True,
-    )
+    if not demo_mode:
+        st.markdown(
+            """
+            <div class='project-card'>
+            <h4>Project workflow</h4>
+            <p>Upload → clean → explore → chronological 72/8/20 split → compare models →
+            select validation threshold → evaluate final test → explain features → export report.</p>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
     st.stop()
 
+# Treat a newly uploaded CSV as a new analysis session.
+current_signature = file_signature(upload)
+if st.session_state.get("dataset_signature") != current_signature:
+    st.session_state.pop("model_results", None)
+    st.session_state["model_status"] = "Not trained"
+    st.session_state["dataset_signature"] = current_signature
 
 try:
     data = load_gtd(upload.getvalue())
@@ -841,10 +1038,9 @@ except Exception as exc:
     st.error(f"Unable to load CSV: {exc}")
     st.stop()
 
-
 # Warn about missing columns
 missing = [c for c in REQUIRED_COLUMNS if c not in data.columns]
-if missing:
+if missing and not demo_mode:
     st.warning(
         "Some expected GTD fields are missing: " + ", ".join(missing)
     )
@@ -860,11 +1056,16 @@ fatalities = int(filtered["nkill"].sum()) if "nkill" in filtered.columns else 0
 injuries = int(filtered["nwound"].sum()) if "nwound" in filtered.columns else 0
 high_rate = float(filtered["high_impact"].mean()) if total else 0.0
 
-c1, c2, c3, c4 = st.columns(4)
-c1.metric("Recorded incidents", f"{total:,}")
+model_status_label = st.session_state.get("model_status")
+if model_status_label is None:
+    model_status_label = "Trained" if st.session_state.get("model_results") is not None else "Not trained"
+
+c1, c2, c3, c4, c5 = st.columns(5)
+c1.metric("Incidents", f"{total:,}")
 c2.metric("Fatalities", f"{fatalities:,}")
 c3.metric("Injuries", f"{injuries:,}")
-c4.metric("High-impact incidents", f"{high_rate:.1%}")
+c4.metric("High-impact", f"{high_rate:.1%}")
+c5.metric("Model status", model_status_label)
 
 
 # ============================================================
@@ -872,11 +1073,12 @@ c4.metric("High-impact incidents", f"{high_rate:.1%}")
 # ============================================================
 
 tabs = st.tabs([
-    "Executive brief",
-    "Situation overview",
+    "Overview",
+    "Situation",
     "Geography",
-    "Tactics & actors",
+    "Tactics",
     "Model comparison",
+    "Model assessment",
     "Explainability",
     "Data quality",
     "Final report",
@@ -889,6 +1091,7 @@ tabs = st.tabs([
     tab_geography,
     tab_tactics,
     tab_model,
+    tab_assessment,
     tab_explain,
     tab_quality,
     tab_report,
@@ -901,7 +1104,13 @@ tabs = st.tabs([
 # ============================================================
 
 with tab_brief:
-    st.subheader("Executive intelligence brief")
+    st.subheader("Executive overview")
+    st.markdown(
+        """
+        <div class='section-label'>Executive situation summary</div>
+        """,
+        unsafe_allow_html=True,
+    )
 
     if filtered.empty:
         st.warning("No records match the current filters.")
@@ -939,10 +1148,38 @@ with tab_brief:
             """
         )
 
-        st.info(
-            "This brief describes historical data under the current filters. "
-            "It is not a live threat warning, attribution decision, or intent assessment."
-        )
+        if st.session_state.get("model_results") is not None:
+            overview_results = st.session_state["model_results"]
+            overview_best = overview_results["best_model"]
+            overview_row = overview_results["comparison"]
+            overview_row = overview_row[overview_row["Model"] == overview_best].iloc[0]
+            oa, ob, oc = st.columns(3)
+            oa.metric("Best model", overview_best)
+            ob.metric("Test ROC-AUC", f"{overview_row['Test ROC-AUC']:.3f}")
+            oc.metric("Test PR-AUC", f"{overview_row['Test PR-AUC']:.3f}")
+
+        st.markdown("### Key historical findings")
+        findings = generate_key_findings(data, filtered, st.session_state.get("model_results"))
+        for i, finding in enumerate(findings, start=1):
+            st.markdown(f"**{i:02d}**  {finding}")
+
+        if not demo_mode:
+            st.info(
+                "This brief describes historical data under the current filters. "
+                "It is not a live threat warning, attribution decision, or intent assessment."
+            )
+
+            st.markdown(
+                f"""
+                <div class='insight-card'>
+                    <strong>Analyst takeaway:</strong> The current filtered view contains
+                    <strong>{total:,}</strong> incidents with a historical high-impact share of
+                    <strong>{high_rate:.1%}</strong>. Use the trend, geography and incident-pattern
+                    views below to investigate where this historical burden is concentrated.
+                </div>
+                """,
+                unsafe_allow_html=True,
+            )
 
 
 # ============================================================
@@ -970,7 +1207,7 @@ with tab_overview:
             template="plotly_dark",
         )
         fig.update_layout(height=430, xaxis_title="Year", yaxis_title="Count")
-        st.plotly_chart(fig, use_container_width=True)
+        st.plotly_chart(fig, width="stretch")
 
         left, right = st.columns(2)
         with left:
@@ -1032,7 +1269,7 @@ with tab_geography:
                 height=620,
                 margin=dict(l=0, r=0, t=45, b=0),
             )
-            st.plotly_chart(fig, use_container_width=True)
+            st.plotly_chart(fig, width="stretch")
 
 
 # ============================================================
@@ -1061,18 +1298,19 @@ with tab_tactics:
 with tab_model:
     st.subheader("Model comparison & evaluation")
 
-    st.markdown(
-        """
-        <div class='project-card'>
-        <h4>Evaluation design</h4>
-        <p><b>72% training</b> → <b>8% validation</b> → <b>20% final test</b>,
-        all in chronological order. The final test period is not used to choose the threshold.</p>
-        </div>
-        """,
-        unsafe_allow_html=True,
-    )
+    if not demo_mode:
+        st.markdown(
+            """
+            <div class='project-card'>
+            <h4>Evaluation design</h4>
+            <p><b>72% training</b> → <b>8% validation</b> → <b>20% final test</b>,
+            all in chronological order. The final test period is not used to choose the threshold.</p>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
 
-    if not CATBOOST_AVAILABLE:
+    if not CATBOOST_AVAILABLE and not demo_mode:
         st.warning(
             "CatBoost is not installed. Comparison will include Logistic Regression and Random Forest. "
             "Install it with: pip install catboost"
@@ -1083,7 +1321,8 @@ with tab_model:
             with st.spinner("Training models on the historical training period..."):
                 results = run_model_comparison(data)
             st.session_state["model_results"] = results
-            st.success("Model comparison completed.")
+            st.session_state["model_status"] = "Trained"
+            st.rerun()
         except Exception as exc:
             st.error(f"Model comparison failed: {exc}")
 
@@ -1107,7 +1346,7 @@ with tab_model:
             display_comp[col] = display_comp[col].map(lambda x: f"{x:.3f}")
 
         st.markdown("### Model leaderboard")
-        st.dataframe(display_comp, use_container_width=True, hide_index=True)
+        st.dataframe(display_comp, width="stretch", hide_index=True)
 
         best = results["best_model"]
         best_row = comp[comp["Model"] == best].iloc[0]
@@ -1118,9 +1357,18 @@ with tab_model:
         c.metric("Test PR-AUC", f"{best_row['Test PR-AUC']:.3f}")
         d.metric("Validation threshold", f"{best_row['Validation threshold']:.3f}")
 
-        st.caption(
-            "Best model is selected using validation PR-AUC. The final test period is reserved for final evaluation and reporting."
-        )
+        if not demo_mode:
+            st.markdown(
+                f"""
+                <div class='insight-card'>
+                    <strong>Selected model:</strong> {best} &nbsp;|&nbsp;
+                    <strong>Validation PR-AUC:</strong> {best_row['Validation PR-AUC']:.3f} &nbsp;|&nbsp;
+                    <strong>Final-test PR-AUC:</strong> {best_row['Test PR-AUC']:.3f}
+                    <br><span class='small-note'>Model selection is based on validation PR-AUC; the final test period remains held out for reporting.</span>
+                </div>
+                """,
+                unsafe_allow_html=True,
+            )
 
         # ROC curves
         st.markdown("### ROC curves — final test period")
@@ -1149,7 +1397,7 @@ with tab_model:
             yaxis_title="True Positive Rate",
             title="Receiver operating characteristic",
         )
-        st.plotly_chart(roc_fig, use_container_width=True)
+        st.plotly_chart(roc_fig, width="stretch")
 
         # PR curves
         st.markdown("### Precision-recall curves — final test period")
@@ -1178,7 +1426,7 @@ with tab_model:
             yaxis_title="Precision",
             title="Precision-recall trade-off",
         )
-        st.plotly_chart(pr_fig, use_container_width=True)
+        st.plotly_chart(pr_fig, width="stretch")
 
         # Threshold view for best model
         best_out = results["outputs"][best]
@@ -1195,13 +1443,188 @@ with tab_model:
             index=["Actual: not high impact", "Actual: high impact"],
             columns=["Predicted: not high impact", "Predicted: high impact"],
         )
-        st.dataframe(cm, use_container_width=True)
+        st.dataframe(cm, width="stretch")
 
         # Download comparison
         st.download_button(
             "⬇️ Download model comparison CSV",
             comp.to_csv(index=False).encode("utf-8"),
             "model_comparison.csv",
+            "text/csv",
+        )
+
+
+# ============================================================
+# MODEL ASSESSMENT
+# ============================================================
+
+with tab_assessment:
+    st.subheader("Model assessment")
+    results = st.session_state.get("model_results")
+
+    if results is None:
+        st.info("Run model comparison first to populate the assessment.")
+    else:
+        best = results["best_model"]
+        out = results["outputs"][best]
+        tm = out["test_metrics"]
+        comp = results["comparison"]
+        best_row = comp[comp["Model"] == best].iloc[0]
+
+        # Headline assessment
+        a, b, c, d, e = st.columns(5)
+        a.metric("Selected model", best)
+        b.metric("ROC-AUC", f"{best_row['Test ROC-AUC']:.3f}")
+        c.metric("PR-AUC", f"{best_row['Test PR-AUC']:.3f}")
+        d.metric("F1", pct(best_row["Test F1"]))
+        e.metric("Recall", pct(best_row["Test Recall"]))
+
+        if not demo_mode:
+            st.markdown(
+                f"""<div class='insight-card'>
+                <strong>Assessment:</strong> {best} was selected using validation PR-AUC.
+                The final 20% chronological test period was reserved for final reporting.
+                The validation-selected threshold is <strong>{best_row['Validation threshold']:.3f}</strong>.
+                </div>""",
+                unsafe_allow_html=True,
+            )
+
+        # Confusion matrix + classification report
+        left, right = st.columns(2)
+        with left:
+            st.markdown("### Confusion matrix")
+            cm = pd.DataFrame(
+                tm["confusion"],
+                index=["Actual: not high impact", "Actual: high impact"],
+                columns=["Predicted: not high impact", "Predicted: high impact"],
+            )
+            st.dataframe(cm, width="stretch")
+
+        with right:
+            st.markdown("### Classification metrics")
+            report = classification_report(
+                results["y_test"],
+                tm["predictions"],
+                output_dict=True,
+                zero_division=0,
+            )
+            report_df = pd.DataFrame(report).transpose().round(3)
+            st.dataframe(report_df, width="stretch")
+
+        # ROC and PR for selected model only
+        left, right = st.columns(2)
+        with left:
+            roc_fig = go.Figure()
+            auc = roc_auc_score(results["y_test"], out["test_probability"])
+            roc_fig.add_trace(go.Scatter(
+                x=out["test_fpr"], y=out["test_tpr"],
+                mode="lines", name=f"{best} (AUC={auc:.3f})"
+            ))
+            roc_fig.add_trace(go.Scatter(
+                x=[0, 1], y=[0, 1], mode="lines",
+                name="Random baseline", line=dict(dash="dash")
+            ))
+            roc_fig.update_layout(
+                template="plotly_dark", height=390,
+                title="ROC curve — selected model",
+                xaxis_title="False Positive Rate",
+                yaxis_title="True Positive Rate",
+                margin=dict(l=10, r=10, t=50, b=10),
+            )
+            st.plotly_chart(roc_fig, width="stretch")
+
+        with right:
+            curve = out["test_pr_curve"]
+            pr_fig = px.line(
+                curve, x="Recall", y="Precision",
+                title="Precision-recall curve — selected model",
+                template="plotly_dark",
+            )
+            prevalence = float(results["y_test"].mean())
+            pr_fig.add_hline(
+                y=prevalence,
+                line_dash="dash",
+                annotation_text=f"Baseline prevalence={prevalence:.1%}",
+            )
+            pr_fig.update_layout(
+                height=390,
+                margin=dict(l=10, r=10, t=50, b=10),
+            )
+            st.plotly_chart(pr_fig, width="stretch")
+
+        # Probability calibration
+        st.markdown("### Probability calibration")
+        cal_x = out.get("calibration_mean_predicted", np.array([]))
+        cal_y = out.get("calibration_fraction_positive", np.array([]))
+        brier = out.get("brier_score", float("nan"))
+
+        if len(cal_x) > 0:
+            cal_fig = go.Figure()
+            cal_fig.add_trace(
+                go.Scatter(
+                    x=cal_x,
+                    y=cal_y,
+                    mode="lines+markers",
+                    name=best,
+                )
+            )
+            cal_fig.add_trace(
+                go.Scatter(
+                    x=[0, 1],
+                    y=[0, 1],
+                    mode="lines",
+                    name="Perfect calibration",
+                    line=dict(dash="dash"),
+                )
+            )
+            cal_fig.update_layout(
+                template="plotly_dark",
+                height=350,
+                xaxis_title="Mean predicted probability",
+                yaxis_title="Observed positive rate",
+                title="Reliability / calibration curve",
+                margin=dict(l=10, r=10, t=50, b=10),
+            )
+            st.plotly_chart(cal_fig, width="stretch")
+
+            if np.isfinite(brier):
+                st.caption(
+                    f"Brier score: {brier:.3f} — {calibration_interpretation(brier)} "
+                    "Lower is better. This is a test-set diagnostic, not a guarantee of future probability accuracy."
+                )
+        else:
+            st.info("Calibration diagnostics could not be calculated for this test set.")
+
+        # Threshold metrics
+        st.markdown("### Validation-selected threshold")
+        a, b, c, d = st.columns(4)
+        a.metric("Threshold", f"{best_row['Validation threshold']:.3f}")
+        b.metric("Precision", pct(tm["precision"]))
+        c.metric("Recall", pct(tm["recall"]))
+        d.metric("Alert rate", pct(tm["alert_rate"]))
+
+        if not demo_mode:
+            st.caption(
+                "Precision measures the share of model alerts that were high-impact in the held-out test period; "
+                "recall measures the share of high-impact test incidents that were flagged. "
+                "These are historical evaluation measures, not forecasts of current risk."
+            )
+
+        assessment_export = pd.DataFrame({
+            "Metric": [
+                "Model", "Validation threshold", "Test ROC-AUC", "Test PR-AUC",
+                "Accuracy", "Precision", "Recall", "F1", "Alert rate",
+            ],
+            "Value": [
+                best, best_row["Validation threshold"], best_row["Test ROC-AUC"],
+                best_row["Test PR-AUC"], tm["accuracy"], tm["precision"],
+                tm["recall"], tm["f1"], tm["alert_rate"],
+            ],
+        })
+        st.download_button(
+            "⬇️ Download model assessment CSV",
+            assessment_export.to_csv(index=False).encode("utf-8"),
+            "model_assessment.csv",
             "text/csv",
         )
 
@@ -1226,18 +1649,119 @@ with tab_explain:
         )
 
         out = results["outputs"][selected_model]
+
+        # Compute permutation importance only when the user opens Explainability.
+        # Use a deterministic validation sample to keep the interactive dashboard responsive.
+        if out.get("permutation_importance") is None:
+            X_val_for_perm = results["X_validation"]
+
+            # Align validation labels to X_validation by index before sampling.
+            # results["y_validation"] is a NumPy array, so indexing it with
+            # original DataFrame labels (e.g. 132885) causes IndexError.
+            y_val_series = pd.Series(
+                results["y_validation"],
+                index=results["X_validation"].index,
+                name="high_impact",
+            )
+
+            sample_size = min(4000, len(X_val_for_perm))
+            if len(X_val_for_perm) > sample_size:
+                X_val_for_perm = X_val_for_perm.sample(
+                    n=sample_size,
+                    random_state=42,
+                )
+
+            # Select labels positionally via the aligned DataFrame index.
+            y_val_for_perm = y_val_series.loc[
+                X_val_for_perm.index
+            ].to_numpy()
+
+            with st.spinner("Calculating validation permutation importance..."):
+                try:
+                    perm = permutation_importance(
+                        out["model"],
+                        X_val_for_perm,
+                        y_val_for_perm,
+                        n_repeats=5,
+                        random_state=42,
+                        scoring="average_precision",
+                        n_jobs=-1,
+                    )
+                    out["permutation_importance"] = pd.DataFrame({
+                        "Feature": results["features"],
+                        "Importance": perm.importances_mean,
+                        "Std": perm.importances_std,
+                    }).sort_values("Importance", ascending=False)
+                except Exception as exc:
+                    out["permutation_importance"] = pd.DataFrame(
+                        columns=["Feature", "Importance", "Std"]
+                    )
+                    st.warning(f"Permutation importance could not be calculated: {exc}")
+
         importance = out["permutation_importance"].copy()
 
         st.caption(
             "Permutation importance is computed on the validation period using average precision as the scoring metric. "
             "It measures how much predictive performance changes when one raw feature is permuted."
         )
+        st.markdown(
+            "<div class='section-label'>Global explainability</div>",
+            unsafe_allow_html=True,
+        )
 
         if importance.empty:
             st.info("No feature importance could be calculated for this model.")
         else:
-            top_n = st.slider("Number of features to display", 5, min(15, len(importance)), 10)
-            top_imp = importance.head(top_n).sort_values("Importance")
+            max_features = len(importance)
+            default_features = min(7, max_features)
+
+            top_n = st.slider(
+                "Number of features to display",
+                min_value=1,
+                max_value=max_features,
+                value=default_features,
+                step=1,
+                key=f"global_permutation_feature_count_{selected_model}",
+            )
+
+            top_imp = (
+                importance
+                .head(top_n)
+                .sort_values("Importance")
+            )
+
+            if not demo_mode:
+                st.caption(
+                    f"Displaying {top_n} of {max_features} available model features. "
+                    "Higher positive importance means that shuffling the feature "
+                    "caused a larger drop in validation average precision."
+                )
+
+                st.markdown(
+                    "**Interpretation:** Positive permutation importance means the model "
+                    "loses validation average precision when the feature is shuffled. "
+                    "Values close to 0 indicate little measurable independent predictive "
+                    "contribution. Negative values mean the validation score was slightly "
+                    "better after shuffling the feature; this indicates weak or unstable "
+                    "predictive contribution, not that the feature causes a lower threat level."
+                )
+
+            # Plain-English insight
+            leading_feature = importance.iloc[0]["Feature"]
+            leading_importance = float(importance.iloc[0]["Importance"])
+            if demo_mode:
+                st.metric(
+                    "Top predictive feature",
+                    leading_feature,
+                    help=f"Permutation importance: {leading_importance:.4f}"
+                )
+            else:
+                st.info(
+                    f"Top predictive feature in this model: **{leading_feature}** "
+                    f"(permutation importance = {leading_importance:.4f}). "
+                    "This indicates predictive contribution in the historical dataset, "
+                    "not causation or operational significance."
+                )
 
             fig = px.bar(
                 top_imp,
@@ -1245,15 +1769,51 @@ with tab_explain:
                 y="Feature",
                 orientation="h",
                 error_x="Std",
-                title=f"Global permutation importance — {selected_model}",
+                title=f"Global permutation importance — {selected_model} ({top_n} features)",
                 template="plotly_dark",
             )
-            fig.update_layout(height=460)
-            st.plotly_chart(fig, use_container_width=True)
+            fig.add_vline(
+                x=0,
+                line_dash="dash",
+                line_color="#9fb6c8",
+                annotation_text="0 = no measured performance change",
+                annotation_position="top",
+            )
+
+            # Keep the zero reference visually clear even when all values are positive.
+            x_min = float(top_imp["Importance"].min())
+            x_max = float(top_imp["Importance"].max())
+            spread = max(x_max - x_min, 0.01)
+            fig.update_xaxes(
+                range=[
+                    min(x_min - 0.10 * spread, -0.01),
+                    x_max + 0.10 * spread,
+                ],
+                zeroline=False,
+            )
+            fig.update_xaxes(
+                zeroline=False,
+            )
+            fig.update_layout(height=max(420, 55 * top_n))
+            st.plotly_chart(fig, width="stretch")
+
+            importance_display = importance.head(max_features).copy()
+
+            importance_display["Interpretation"] = importance_display[
+                "Importance"
+            ].apply(importance_interpretation)
+
+            importance_display["Importance"] = importance_display[
+                "Importance"
+            ].map(lambda x: f"{x:.4f}")
+
+            importance_display["Std"] = importance_display[
+                "Std"
+            ].map(lambda x: f"{x:.4f}")
 
             st.dataframe(
-                importance.head(20),
-                use_container_width=True,
+                importance_display,
+                width="stretch",
                 hide_index=True,
             )
 
@@ -1319,7 +1879,7 @@ with tab_explain:
 
             st.dataframe(
                 local_display,
-                use_container_width=True,
+                width="stretch",
                 hide_index=True,
             )
 
@@ -1337,6 +1897,10 @@ with tab_explain:
 
 with tab_quality:
     st.subheader("Data quality and coverage")
+    st.caption(
+        "Completeness measures whether a field is populated in the source data. "
+        "It does not indicate that the recorded value is verified, accurate, or known with certainty."
+    )
 
     quality_fields = {
         "Country": "country_txt",
@@ -1346,7 +1910,7 @@ with tab_quality:
         "Attack type": "attacktype1_txt",
         "Target sector": "targtype1_txt",
         "Weapon type": "weaptype1_txt",
-        "Attributed group": "gname",
+        "Attributed group (coded field)": "gname",
         "Narrative summary": "summary",
     }
 
@@ -1362,7 +1926,9 @@ with tab_quality:
 
     quality = pd.DataFrame(quality_rows)
 
-    a, b, c = st.columns(3)
+    quality_score = data_quality_score(quality) if not quality.empty else 0.0
+
+    a, b, c, d = st.columns(4)
     a.metric("Source records", f"{len(data):,}")
 
     if "iyear" in data.columns and data["iyear"].notna().any():
@@ -1379,6 +1945,8 @@ with tab_quality:
     else:
         c.metric("Geolocated records", "0.0%")
 
+    d.metric("Data quality", f"{quality_score:.1%}")
+
     if not quality.empty:
         fig = px.bar(
             quality.sort_values("Completeness"),
@@ -1391,7 +1959,7 @@ with tab_quality:
         )
         fig.update_traces(texttemplate="%{text:.1%}", textposition="outside")
         fig.update_layout(xaxis_tickformat=".0%", xaxis_range=[0, 1.08], height=420)
-        st.plotly_chart(fig, use_container_width=True)
+        st.plotly_chart(fig, width="stretch")
 
         # FIXED: no string passed to Series.map.
         quality_display = quality.copy()
@@ -1400,9 +1968,18 @@ with tab_quality:
         )
         st.dataframe(
             quality_display,
-            use_container_width=True,
+            width="stretch",
             hide_index=True,
         )
+
+        if not demo_mode:
+            st.info(
+                "**Interpretation note:** 100% completeness for a field means every record contains "
+                "a value in that field. For **Attributed group (coded field)**, this does not mean "
+                "the responsible group is known or independently verified for every incident; the "
+                "field may contain unknown or unidentified source values. Completeness also does not "
+                "establish the accuracy of the recorded country, region, attack type, or other field."
+            )
     else:
         st.info("No quality fields were found.")
 
@@ -1417,16 +1994,17 @@ with tab_report:
     results = st.session_state.get("model_results")
     report_html = build_final_report(data, filtered, results)
 
-    st.markdown(
-        """
-        <div class='project-card'>
-        <h4>Project-ready output</h4>
-        <p>The downloadable HTML report captures dataset coverage, evaluation design,
-        model comparison, feature analysis, and the current dashboard state.</p>
-        </div>
-        """,
-        unsafe_allow_html=True,
-    )
+    if not demo_mode:
+        st.markdown(
+            """
+            <div class='project-card'>
+            <h4>Project-ready output</h4>
+            <p>The downloadable HTML report captures dataset coverage, evaluation design,
+            model comparison, feature analysis, and the current dashboard state.</p>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
 
     st.download_button(
         "⬇️ Download final HTML report",
@@ -1472,7 +2050,7 @@ with tab_records:
         )
         st.dataframe(
             display_data,
-            use_container_width=True,
+            width="stretch",
             height=540,
         )
         st.download_button(
@@ -1488,7 +2066,10 @@ with tab_records:
 # ============================================================
 
 st.divider()
-st.caption(
-    "GTD Threat Analysis Dashboard | Enhanced academic ML prototype | "
-    "Historical/defensive analytical use only"
-)
+if demo_mode:
+    st.caption("GTD Threat Intelligence Analytics")
+else:
+    st.caption(
+        "GTD Threat Analysis Dashboard | Enhanced academic ML prototype | "
+        "Historical/defensive analytical use only"
+    )
